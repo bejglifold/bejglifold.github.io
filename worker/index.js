@@ -2,7 +2,7 @@ const hex = s => Uint8Array.from(s.match(/../g)||[], x=>parseInt(x,16));
 const api = "https://discord.com/api/v10";
 const reply = content => Response.json({type:4,data:{content,flags:64}});
 async function discord(env,path,options={}){
- const res=await fetch(api+path,{...options,headers:{Authorization:"Bot "+env.DISCORD_BOT_TOKEN,"Content-Type":"application/json",...options.headers}});
+ const res=await fetch(api+path,{...options,headers:{Authorization:"Bot "+env.DISCORD_BOT_TOKEN,"User-Agent":"DiscordBot (https://bejglifold.github.io, 1.0)","Content-Type":"application/json",...options.headers}});
  if(!res.ok)throw new Error("Discord HTTP "+res.status);
  return res.status===204?null:res.json();
 }
@@ -20,9 +20,69 @@ async function choose(data,env){
  await discord(env,"/guilds/"+env.GUILD_ID+"/members/"+id+"/roles/"+role,{method:"PUT"});
  return team==="dios"?"🌰 Üdv a Diós csapatban!":"💜 Üdv a Mákos csapatban!";
 }
+
+// OAuth state and session use independent random values; only hashes of sessions are stored.
+const origin="https://bejglifold.bajnokvagyok730.workers.dev";
+const random=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,"0")).join("");
+const hash=async s=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s))),b=>b.toString(16).padStart(2,"0")).join("");
+const cookie=(r,n)=>r.headers.get("Cookie")?.split(";").map(s=>s.trim()).find(s=>s.startsWith(n+"="))?.slice(n.length+1);
+const stateCookie=(v,age)=>"__Host-bejgli_state="+v+"; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age="+age;
+const sessionCookie=(v,age)=>"__Host-bejgli_session="+v+"; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age="+age;
+const redirect=(where,cookies=[])=>{const h=new Headers({Location:where,"Cache-Control":"no-store","Referrer-Policy":"no-referrer"});for(const c of cookies)h.append("Set-Cookie",c);return new Response(null,{status:303,headers:h})};
+const escapeHTML=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function page(title,message,extra=""){
+ return new Response('<!doctype html><html lang="hu"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+escapeHTML(title)+'</title><style>body{background:#14231d;color:#f7f1e4;font:18px system-ui;max-width:640px;margin:60px auto;padding:24px}main{background:#23382d;border-radius:20px;padding:24px}a,button{display:inline-block;background:#e8c58a;color:#14231d;padding:12px;border-radius:8px;font:inherit;border:0;text-decoration:none;margin:6px 0}</style><main><h1>🎄 '+escapeHTML(title)+'</h1><p>'+escapeHTML(message)+'</p>'+extra+'<p><a href="https://bejglifold.github.io/">Vissza a haditérképhez</a></p></main></html>',{headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"}});
+}
+async function auth(request,env,u){
+ if(u.pathname==="/login"&&request.method==="GET"){
+  if(!env.DISCORD_CLIENT_SECRET)return page("Beállítás szükséges","A Discord-bejelentkezés még nem érhető el.");
+  const state=random(),q=new URLSearchParams({client_id:env.DISCORD_CLIENT_ID,response_type:"code",redirect_uri:origin+"/callback",scope:"identify guilds.members.read",state,prompt:"consent"});
+  return redirect("https://discord.com/oauth2/authorize?"+q,[stateCookie(state,600)]);
+ }
+ if(u.pathname==="/callback"&&request.method==="GET"){
+  const state=cookie(request,"__Host-bejgli_state"),code=u.searchParams.get("code");
+  if(!state||state!==u.searchParams.get("state")||!code)return page("Sikertelen belépés","A bejelentkezés megszakadt vagy lejárt. Indítsd újra.",'<a href="/login">Újrapróbálkozás</a>');
+  const form=new URLSearchParams({client_id:env.DISCORD_CLIENT_ID,client_secret:env.DISCORD_CLIENT_SECRET,grant_type:"authorization_code",code,redirect_uri:origin+"/callback"});
+  const tokenRes=await fetch(api+"/oauth2/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:form});
+  if(!tokenRes.ok)return page("Sikertelen belépés","A Discord nem fogadta el a bejelentkezést.");
+  const token=await tokenRes.json(),headers={Authorization:"Bearer "+token.access_token};
+  const userRes=await fetch(api+"/users/@me",{headers}),memberRes=await fetch(api+"/users/@me/guilds/"+env.GUILD_ID+"/member",{headers});
+  if(!userRes.ok||!memberRes.ok)return page("Tagság szükséges","A játékhoz a Karthas Discord-szerver tagjának kell lenned.");
+  const user=await userRes.json(),member=await memberRes.json();
+  const team=teamOf(member,env);
+  if(!team)return page("Válassz csapatot!","Pontosan egy csapatrang szükséges.",'<a href="https://discord.com/channels/1531111869580841000/1577040863396241499">Discord csapatválasztás</a>');
+  await env.DB.prepare("INSERT INTO players(discord_id,team) VALUES (?,?) ON CONFLICT(discord_id) DO NOTHING").bind(user.id,team).run();
+  const p=await env.DB.prepare("SELECT team FROM players WHERE discord_id=?").bind(user.id).first();
+  if(p.team!==team)return page("Csapateltérés","A rögzített csapatod eltér a Discord-rangodtól. Jelezd az adminnak.");
+  const session=random(),expires=Math.floor(Date.now()/1000)+86400;
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS web_sessions (token_hash TEXT PRIMARY KEY, discord_id TEXT NOT NULL, username TEXT NOT NULL, expires INTEGER NOT NULL)").run();
+  await env.DB.batch([env.DB.prepare("DELETE FROM web_sessions WHERE expires <= ?").bind(Math.floor(Date.now()/1000)),env.DB.prepare("INSERT INTO web_sessions VALUES (?,?,?,?)").bind(await hash(session),user.id,user.global_name||user.username,expires)]);
+  return redirect(origin+"/account",[stateCookie("",0),sessionCookie(session,86400)]);
+ }
+ if(u.pathname==="/account"&&request.method==="GET"){
+  const session=cookie(request,"__Host-bejgli_session");
+  if(!session)return redirect(origin+"/login");
+  const p=await env.DB.prepare("SELECT s.username,s.discord_id,p.team FROM web_sessions s JOIN players p ON p.discord_id=s.discord_id WHERE s.token_hash=? AND s.expires>?").bind(await hash(session),Math.floor(Date.now()/1000)).first();
+  if(!p)return redirect(origin+"/login",[sessionCookie("",0)]);
+  let member;
+  try{member=await discord(env,"/guilds/"+env.GUILD_ID+"/members/"+p.discord_id)}catch{return page("Ellenőrzés sikertelen","A Discord-tagság jelenleg nem ellenőrizhető. Próbáld újra később.");}
+  if(teamOf(member,env)!==p.team)return page("Hozzáférés megtagadva","A Discord csapatrangod nem egyezik a regisztrált csapatoddal.");
+  return page("Üdv, "+p.username+"!",(p.team==="dios"?"🌰 Diós":"💜 Mákos")+" csapat · Discord-tagság ellenőrizve. A napi kvíz még előkészítés alatt áll.",'<form action="/logout" method="post"><button>Kijelentkezés</button></form>');
+ }
+ if(u.pathname==="/logout"&&request.method==="POST"){
+  if(request.headers.get("Origin")!==origin)return new Response("Forbidden",{status:403});
+  const session=cookie(request,"__Host-bejgli_session");
+  if(session)await env.DB.prepare("DELETE FROM web_sessions WHERE token_hash=?").bind(await hash(session)).run();
+  return redirect(origin+"/",[sessionCookie("",0)]);
+ }
+ return new Response("Not found",{status:404});
+}
+function teamOf(member,env){const d=member.roles?.includes(env.DIOS_ROLE_ID),m=member.roles?.includes(env.MAKOS_ROLE_ID);return d===m?null:d?"dios":"makos";}
+
 export default {
  async fetch(request,env,ctx){
  const u=new URL(request.url);
+ if(["/login","/callback","/account","/logout"].includes(u.pathname)){try{return await auth(request,env,u)}catch(e){console.error("OAuth operation failed",e.name);return page("Átmeneti hiba","A bejelentkezés jelenleg nem érhető el. Próbáld újra később.")}}
  if(u.pathname==="/interactions" && request.method==="POST"){
  const sig=request.headers.get("X-Signature-Ed25519"),ts=request.headers.get("X-Signature-Timestamp"),body=await request.text();
  if(!sig||!ts||!env.DISCORD_PUBLIC_KEY||!/^\d+$/.test(ts)||Math.abs(Date.now()/1000-Number(ts))>300)return new Response("Unauthorized",{status:401});
