@@ -1,3 +1,4 @@
+import {game,tickGame} from "./game.js";
 const hex = s => Uint8Array.from(s.match(/../g)||[], x=>parseInt(x,16));
 const api = "https://discord.com/api/v10";
 const reply = content => Response.json({type:4,data:{content,flags:64}});
@@ -90,6 +91,7 @@ async function webAPI(request,env,u){
  if(request.headers.get("Origin")!==corsOrigin)return new Response("Forbidden",{status:403});
  if(request.method==="OPTIONS")return new Response(null,{status:204,headers:{"Access-Control-Allow-Origin":corsOrigin,"Access-Control-Allow-Methods":"GET, POST, OPTIONS","Access-Control-Allow-Headers":"Authorization, Content-Type","Access-Control-Max-Age":"600","Vary":"Origin"}});
  const now=Math.floor(Date.now()/1000);
+ if(u.pathname==="/api/game/map"&&request.method==="GET")return game(request,env,u,null,apiResponse);
  if(u.pathname==="/api/exchange"&&request.method==="POST"){
   const {code}=await request.json();
   if(typeof code!=="string"||!/^[a-f0-9]{64}$/.test(code))return apiResponse({error:"Érvénytelen belépési kód."},400);
@@ -106,18 +108,20 @@ async function webAPI(request,env,u){
   await env.DB.prepare("DELETE FROM web_sessions WHERE token_hash=?").bind(h).run();
   return apiResponse({ok:true});
  }
- if(u.pathname==="/api/me"&&request.method==="GET"){
+ if((u.pathname==="/api/me"&&request.method==="GET")||u.pathname.startsWith("/api/game/")){
   const p=await env.DB.prepare("SELECT s.username,s.discord_id,p.team FROM web_sessions s JOIN players p ON p.discord_id=s.discord_id WHERE s.token_hash=? AND s.expires>?").bind(h,now).first();
   if(!p)return apiResponse({error:"A munkamenet lejárt."},401);
   let member;
   try{member=await discord(env,"/guilds/"+env.GUILD_ID+"/members/"+p.discord_id)}catch{return apiResponse({error:"A Discord-tagság nem ellenőrizhető."},503)}
   if(teamOf(member,env)!==p.team)return apiResponse({error:"A csapatrang nem egyezik."},403);
+  if(u.pathname.startsWith("/api/game/"))return game(request,env,u,p,apiResponse);
   return apiResponse({username:p.username,team:p.team});
  }
  return apiResponse({error:"Not found"},404);
 }
 
 export default {
+ async scheduled(controller,env,ctx){ctx.waitUntil(tickGame(env))},
  async fetch(request,env,ctx){
  const u=new URL(request.url);
  if(u.pathname.startsWith('/api/')){try{return await webAPI(request,env,u)}catch(e){console.error('Web API failed',e.name);return apiResponse({error:'Átmeneti szerverhiba.'},500)}}
@@ -149,7 +153,7 @@ export default {
  if(u.pathname==="/"||u.pathname==="/health"){
  let databaseReady=false;
  try{await env.DB.prepare("SELECT COUNT(*) AS n FROM players").first();await env.DB.prepare("SELECT COUNT(*) AS n FROM rounds").first();await env.DB.prepare("SELECT COUNT(*) AS n FROM submissions").first();databaseReady=true}catch{}
- return Response.json({service:"Bejgliföld",status:"setup",databaseBound:!!env.DB,databaseReady,discordPublicKeyConfigured:!!env.DISCORD_PUBLIC_KEY,botTokenConfigured:!!env.DISCORD_BOT_TOKEN,clientSecretConfigured:!!env.DISCORD_CLIENT_SECRET,gameLive:false},{headers:{"Cache-Control":"no-store"}});
+ return Response.json({service:"Bejgliföld",status:"setup",databaseBound:!!env.DB,databaseReady,discordPublicKeyConfigured:!!env.DISCORD_PUBLIC_KEY,botTokenConfigured:!!env.DISCORD_BOT_TOKEN,clientSecretConfigured:!!env.DISCORD_CLIENT_SECRET,testMode:env.TEST_MODE==="true",gameLive:false},{headers:{"Cache-Control":"no-store"}});
  }
  return new Response("Not found",{status:404});
  }
