@@ -4,6 +4,7 @@ compatibility_date = "2026-11-01"
 workers_dev = true
 
 [vars]
+TEST_MODE = "true"
 DISCORD_PUBLIC_KEY = "4a22182104be4f8ef060967081e9a7f90e90a5094b050e76c6e4c56202befeb1"
 GUILD_ID = "1531111869580841000"
 DIOS_ROLE_ID = "1577040599490629843"
@@ -23,3 +24,6 @@ database_id = "1af9e6c5-9080-47f0-8dbe-f2d3f96af8cb"
 [observability]
 enabled = true
 head_sampling_rate = 1
+
+[triggers]
+crons = ["* * * * *"]
