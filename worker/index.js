@@ -54,10 +54,12 @@ async function auth(request,env,u){
   await env.DB.prepare("INSERT INTO players(discord_id,team) VALUES (?,?) ON CONFLICT(discord_id) DO NOTHING").bind(user.id,team).run();
   const p=await env.DB.prepare("SELECT team FROM players WHERE discord_id=?").bind(user.id).first();
   if(p.team!==team)return page("Csapateltérés","A rögzített csapatod eltér a Discord-rangodtól. Jelezd az adminnak.");
-  const session=random(),expires=Math.floor(Date.now()/1000)+86400;
+  const handoff=random(), now=Math.floor(Date.now()/1000);
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS web_sessions (token_hash TEXT PRIMARY KEY, discord_id TEXT NOT NULL, username TEXT NOT NULL, expires INTEGER NOT NULL)").run();
-  await env.DB.batch([env.DB.prepare("DELETE FROM web_sessions WHERE expires <= ?").bind(Math.floor(Date.now()/1000)),env.DB.prepare("INSERT INTO web_sessions VALUES (?,?,?,?)").bind(await hash(session),user.id,user.global_name||user.username,expires)]);
-  return redirect(origin+"/account",[stateCookie("",0),sessionCookie(session,86400)]);
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS login_handoffs (code_hash TEXT PRIMARY KEY, discord_id TEXT NOT NULL, username TEXT NOT NULL, expires INTEGER NOT NULL)").run();
+  await env.DB.batch([env.DB.prepare("DELETE FROM login_handoffs WHERE expires <= ?").bind(now),env.DB.prepare("INSERT INTO login_handoffs VALUES (?,?,?,?)").bind(await hash(handoff),user.id,user.global_name||user.username,now+120)]);
+  return redirect(env.FRONTEND_URL+"/#login="+handoff,[stateCookie("",0)]);
+
  }
  if(u.pathname==="/account"&&request.method==="GET"){
   const session=cookie(request,"__Host-bejgli_session");
@@ -79,9 +81,46 @@ async function auth(request,env,u){
 }
 function teamOf(member,env){const d=member.roles?.includes(env.DIOS_ROLE_ID),m=member.roles?.includes(env.MAKOS_ROLE_ID);return d===m?null:d?"dios":"makos";}
 
+
+const corsOrigin="https://bejglifold.github.io";
+function apiResponse(data,status=200){
+ return Response.json(data,{status,headers:{"Access-Control-Allow-Origin":corsOrigin,"Cache-Control":"no-store","Vary":"Origin"}});
+}
+async function webAPI(request,env,u){
+ if(request.headers.get("Origin")!==corsOrigin)return new Response("Forbidden",{status:403});
+ if(request.method==="OPTIONS")return new Response(null,{status:204,headers:{"Access-Control-Allow-Origin":corsOrigin,"Access-Control-Allow-Methods":"GET, POST, OPTIONS","Access-Control-Allow-Headers":"Authorization, Content-Type","Access-Control-Max-Age":"600","Vary":"Origin"}});
+ const now=Math.floor(Date.now()/1000);
+ if(u.pathname==="/api/exchange"&&request.method==="POST"){
+  const {code}=await request.json();
+  if(typeof code!=="string"||!/^[a-f0-9]{64}$/.test(code))return apiResponse({error:"Érvénytelen belépési kód."},400);
+  const p=await env.DB.prepare("DELETE FROM login_handoffs WHERE code_hash=? AND expires>? RETURNING discord_id,username").bind(await hash(code),now).first();
+  if(!p)return apiResponse({error:"A belépési kód lejárt. Jelentkezz be újra."},401);
+  const session=random();
+  await env.DB.batch([env.DB.prepare("DELETE FROM web_sessions WHERE expires<=?").bind(now),env.DB.prepare("INSERT INTO web_sessions VALUES (?,?,?,?)").bind(await hash(session),p.discord_id,p.username,now+86400)]);
+  return apiResponse({token:session});
+ }
+ const token=request.headers.get("Authorization")?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
+ if(!token)return apiResponse({error:"Nincs bejelentkezve."},401);
+ const h=await hash(token);
+ if(u.pathname==="/api/logout"&&request.method==="POST"){
+  await env.DB.prepare("DELETE FROM web_sessions WHERE token_hash=?").bind(h).run();
+  return apiResponse({ok:true});
+ }
+ if(u.pathname==="/api/me"&&request.method==="GET"){
+  const p=await env.DB.prepare("SELECT s.username,s.discord_id,p.team FROM web_sessions s JOIN players p ON p.discord_id=s.discord_id WHERE s.token_hash=? AND s.expires>?").bind(h,now).first();
+  if(!p)return apiResponse({error:"A munkamenet lejárt."},401);
+  let member;
+  try{member=await discord(env,"/guilds/"+env.GUILD_ID+"/members/"+p.discord_id)}catch{return apiResponse({error:"A Discord-tagság nem ellenőrizhető."},503)}
+  if(teamOf(member,env)!==p.team)return apiResponse({error:"A csapatrang nem egyezik."},403);
+  return apiResponse({username:p.username,team:p.team});
+ }
+ return apiResponse({error:"Not found"},404);
+}
+
 export default {
  async fetch(request,env,ctx){
  const u=new URL(request.url);
+ if(u.pathname.startsWith('/api/')){try{return await webAPI(request,env,u)}catch(e){console.error('Web API failed',e.name);return apiResponse({error:'Átmeneti szerverhiba.'},500)}}
  if(["/login","/callback","/account","/logout"].includes(u.pathname)){try{return await auth(request,env,u)}catch(e){console.error("OAuth operation failed",e.name);return page("Átmeneti hiba","A bejelentkezés jelenleg nem érhető el. Próbáld újra később.")}}
  if(u.pathname==="/interactions" && request.method==="POST"){
  const sig=request.headers.get("X-Signature-Ed25519"),ts=request.headers.get("X-Signature-Timestamp"),body=await request.text();
