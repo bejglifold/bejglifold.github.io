@@ -26,9 +26,10 @@ async function settle(env){
 }
 async function map(env){
  const r=await env.DB.prepare("SELECT id,tile,ends,winner,dios,makos FROM test_battles ORDER BY id").all();
+ const participants=await env.DB.prepare("SELECT a.battle,a.team,COUNT(*) AS n,COALESCE(SUM(a.score),0) AS points FROM test_attempts a JOIN test_battles b ON b.id=a.battle WHERE b.winner IS NULL GROUP BY a.battle,a.team").all();
  const out={A1:{owner:"dios"},E5:{owner:"makos"}};
  for(const t of tiles)out[t]={owner:"neutral"};
- for(const b of r.results){const t=out[b.tile];if(!t)continue;if(b.winner){if(b.winner!=="neutral")t.owner=b.winner; t.last={winner:b.winner,dios:b.dios,makos:b.makos}}else{t.battle=b.id;t.ends=b.ends}}
+ for(const b of r.results){const t=out[b.tile];if(!t)continue;if(b.winner){if(b.winner!=="neutral")t.owner=b.winner; t.last={winner:b.winner,dios:b.dios,makos:b.makos}}else{t.battle=b.id;t.ends=b.ends;t.attacking={dios:0,makos:0};t.points={dios:0,makos:0};for(const p of participants.results){if(p.battle===b.id){t.attacking[p.team]=p.n;t.points[p.team]=p.points}}}}
  return out;
 }
 const publicAttempt=a=>({id:a.id,battle:a.battle,tile:a.tile,deadline:a.deadline,score:a.score,answers:JSON.parse(a.answers),questions:JSON.parse(a.questions).map(({question,options})=>({question,options}))});
