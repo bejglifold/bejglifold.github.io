@@ -1,0 +1,3 @@
+CREATE TABLE IF NOT EXISTS players (discord_id TEXT PRIMARY KEY, team TEXT NOT NULL CHECK(team IN ('dios','makos')), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS submissions (day INTEGER NOT NULL CHECK(day BETWEEN 1 AND 23), discord_id TEXT NOT NULL REFERENCES players(discord_id), team TEXT NOT NULL CHECK(team IN ('dios','makos')), score INTEGER NOT NULL CHECK(score BETWEEN 0 AND 5), PRIMARY KEY(day,discord_id));
+CREATE TABLE IF NOT EXISTS rounds (day INTEGER PRIMARY KEY CHECK(day BETWEEN 1 AND 23), tile TEXT NOT NULL UNIQUE, winner TEXT CHECK(winner IN ('dios','makos','neutral')), closed_at TEXT);
