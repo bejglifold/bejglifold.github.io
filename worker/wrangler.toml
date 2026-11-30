@@ -13,3 +13,8 @@ RESULT_CHANNEL_ID = "1577040978282553374"
 ADMIN_ROLE_ID = "1577041404671164538"
 DISCORD_CLIENT_ID = "1577023834119348354"
 FRONTEND_URL = "https://bejglifold.github.io"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "bejglifold-db"
+database_id = "1af9e6c5-9080-47f0-8dbe-f2d3f96af8cb"
