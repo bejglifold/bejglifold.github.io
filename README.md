@@ -1,11 +1,16 @@
 # Bejgliföld
 
-Magyar karácsonyi területfoglalós játék, 2026. december 1–24.
+Magyar karácsonyi területfoglalós játék.
 
-A nyilvános GitHub Pages oldal kizárólag demó: a próbakvíz nem ad éles pontot. A teljes játékhoz külön HTTPS Node.js 22 szerver szükséges tartós SQLite tárhellyel, Discord bottal és OAuth2 belépéssel. A valódi kérdések, válaszok, adatbázis és titkos kulcsok nem kerülhetnek ebbe a nyilvános repositoryba.
+## Architektúra
+GitHub Pages: nyilvános frontend. Cloudflare Workers: Discord OAuth2, HTTP-interakciók, szerveroldali kvíz és tesztcsaták. D1: játékosok, munkamenetek, kérdésbank és eredmények. A tesztmód elkülönül az éles eredményektől; az éles mód még nincs implementálva.
 
-## Pages
-Settings → Pages → Deploy from a branch → main → /(root) → Save.
+## Biztonság
+A DISCORD_BOT_TOKEN és DISCORD_CLIENT_SECRET kizárólag Cloudflare runtime Secret változóként tárolandó. Soha ne kerüljenek a wrangler.toml [vars] szakaszába, frontendbe, GitHubra vagy naplóba. A Discord public key, client ID, szerver- és rangazonosítók, valamint a D1 binding azonosítója nem hitelesítési titkok. Az azonosítók önmagukban nem biztosítanak hozzáférést.
 
-## Élesítés
-A külön szervercsomag .env fájljában a BASE_URL a backend tényleges HTTPS címe; a Discord Developer Portal OAuth2 Redirects mezőjében pontosan BASE_URL/callback szükséges. A GitHub Pages oldalról a backend címére lehet továbbirányítani a játékosokat. A Discord token, client secret és session secret kizárólag a szerveren tárolandó.
+A kérdésbankot és megoldókulcsot közvetlenül D1-be kell importálni. Ne commitolj Excel-, SQL-import-, adatbázis- vagy .env-fájlokat. A .gitignore csak az új, nem követett fájlokat védi; egy korábban commitolt titok esetén azonnal vissza kell vonni és cserélni, majd szükség szerint a Git előzményeket is tisztítani kell.
+
+A frontend munkamenet-azonosítója a böngésző sessionStorage-jában van; a szerver csak annak SHA-256 hashét tárolja. A tokeneket, OAuth kódokat és kérdésmegoldásokat ne naplózd. A teljes biztonsági audit és éles csalásvédelmi teszt még szükséges.
+
+## Telepítés
+GitHub Pages: main / root. Cloudflare Worker: npx wrangler deploy a repository gyökérkönyvtárából. A titkos változókat a Cloudflare dashboardon kell beállítani; a nyilvános konfiguráció a Wrangler-fájlokban szerepel.
